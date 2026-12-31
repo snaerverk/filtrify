@@ -1,0 +1,163 @@
+syntax = "proto3";
+
+package filtrify.entity.v1;
+
+import "filtrify/entity/v1/schema.proto";
+import "google/protobuf/any.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+
+// Writing. One GraphQL mutation field is one root Mutate on the owner plus one
+// After per extension that has input for it. Every call of that mutation
+// carries the same operation_id; together with the step it is the idempotency
+// key, so a retried call does the work once.
+
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+
+  // Make the change and commit it now. It can be undone afterwards with
+  // Revert if the revertibility allows it.
+  PHASE_IMMEDIATE = 1;
+
+  // Make the change but hold it: invisible to others until Complete with
+  // OUTCOME_COMMIT. A held change that is not completed by prepared_until is
+  // aborted by the service itself, so a gateway that dies mid-mutation leaves
+  // nothing behind. Only for REVERTIBILITY_PREPARE.
+  PHASE_PREPARE = 2;
+}
+
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  OUTCOME_COMMIT = 1;
+  OUTCOME_ABORT = 2;
+}
+
+// The root mutation of an entity this service owns.
+message MutateRequest {
+  string entity = 1;
+  Operation operation = 2;
+
+  // Update and delete: the row. Empty for create.
+  string id = 3;
+
+  // Create and update: MutationSupport.input_type, holding only the owner's
+  // fields. Fields added by extensions are never in here.
+  google.protobuf.Any input = 4;
+
+  // Update: which fields of input the client set. A field outside the mask
+  // keeps its value; a field inside it with a zero value is cleared.
+  google.protobuf.FieldMask update_mask = 5;
+
+  Phase phase = 6;
+
+  // Shared by all calls of one GraphQL mutation field.
+  string operation_id = 7;
+
+  // Fields of Entity.message_type to answer with, so the gateway can respond
+  // without a second Get. Empty: answer only the ID.
+  google.protobuf.FieldMask return_mask = 8;
+}
+
+message MutateResponse {
+  string id = 1;
+
+  // The row after the change, restricted to return_mask. For delete, the row
+  // as it was.
+  google.protobuf.Any entity = 2;
+
+  // Opaque handle of this change for Complete and Revert. Empty when the
+  // change can be neither completed nor reverted.
+  string token = 3;
+
+  // PHASE_PREPARE only: when the service aborts the held change by itself.
+  google.protobuf.Timestamp prepared_until = 4;
+}
+
+// Ends a held change (PHASE_PREPARE).
+message CompleteRequest {
+  string token = 1;
+  Outcome outcome = 2;
+}
+
+message CompleteResponse {}
+
+// Undoes a committed change (PHASE_IMMEDIATE with REVERTIBILITY_COMPENSATE or
+// REVERTIBILITY_PREPARE). Must be idempotent: reverting twice is reverting
+// once, and reverting a change that never happened answers OK.
+message RevertRequest {
+  string token = 1;
+
+  // Why, for the service's log. Not shown to anyone.
+  string reason = 2;
+}
+
+message RevertResponse {}
+
+// Tells an extension that a mutation of its target entity happened, and hands
+// it the fields it added to that mutation's input.
+message AfterRequest {
+  // Extension.name and Extension.target_entity.
+  string extension = 1;
+  string target_entity = 2;
+  Operation operation = 3;
+
+  // The target row. For create, the ID the owner just assigned.
+  string target_id = 4;
+
+  // InputExtension.input_type, holding only this extension's fields. Empty
+  // for delete, and when always_call brought the call without input.
+  google.protobuf.Any input = 5;
+
+  // Update: which fields of input the client set.
+  google.protobuf.FieldMask update_mask = 6;
+
+  // The target row after the owner's change, in the owner's
+  // Entity.message_type, so the extension does not have to call back.
+  // For delete, the row as it was.
+  google.protobuf.Any target = 7;
+
+  // PHASE_PREPARE when the gateway can still cancel the whole mutation and
+  // the extension offers REVERTIBILITY_PREPARE.
+  Phase phase = 8;
+
+  // Shared by all calls of one GraphQL mutation field.
+  string operation_id = 9;
+}
+
+message AfterResponse {
+  oneof result {
+    Accepted accepted = 1;
+    Veto veto = 2;
+  }
+}
+
+message Accepted {
+  // Handle for Complete and Revert of the extension's own change. Empty when
+  // the extension changed nothing or its change cannot be taken back.
+  string token = 1;
+
+  google.protobuf.Timestamp prepared_until = 2;
+}
+
+// A business refusal: the input is not acceptable. The whole mutation is
+// cancelled, and the client gets these violations as field errors on the
+// input path. Only allowed when InputExtension.can_veto is set.
+//
+// A technical failure is a gRPC error, not a Veto. It cancels the mutation
+// too, but reaches the client as an internal error without details.
+message Veto {
+  repeated Violation violations = 1;
+}
+
+message Violation {
+  // Field of the extension's input_type, dot separated. Empty for a refusal
+  // that concerns the input as a whole.
+  string field = 1;
+
+  // Machine-readable, e.g. "DUPLICATE" or "INVALID_FORMAT". Becomes the
+  // GraphQL error code.
+  string code = 2;
+
+  // Human-readable, in the language the call metadata asked for.
+  string message = 3;
+}

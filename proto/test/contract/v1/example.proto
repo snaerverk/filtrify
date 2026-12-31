@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package test.contract.v1;
+
+// The example of the contract's README: service "eyevip" owns Guest, service
+// "crm" adds a customer number to it.
+
+// --- owned by "eyevip" ---------------------------------------------------
+
+message Guest {
+  string id = 1;
+  string email = 2;
+  string last_name = 3;
+}
+
+message CreateGuestInput {
+  string email = 1;
+  string last_name = 2;
+}
+
+message UpdateGuestInput {
+  string email = 1;
+  string last_name = 2;
+}
+
+// --- added by "crm" to Guest ---------------------------------------------
+
+// Extension.output_type: appears on GraphQL type Guest as customerNumber.
+message GuestCrm {
+  string customer_number = 1;
+}
+
+// InputExtension.input_type for create and update: appears in
+// CreateGuestInput and UpdateGuestInput as customerNumber.
+message GuestCrmInput {
+  string customer_number = 1;
+}
