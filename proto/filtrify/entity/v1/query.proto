@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package filtrify.entity.v1;
+
+import "filtrify/ast/v1/ast.proto";
+import "google/protobuf/any.proto";
+import "google/protobuf/field_mask.proto";
+
+// Reading. Lists and pages go through filtrify.paginate.v1.QueryRequest,
+// unchanged: entity, field mask, filtrify expression, order, paging. The
+// gateway only ever sends an expression over fields the entity listed as
+// FieldCapability; parts that belong to extensions have already been replaced
+// by a comparison
+//
+//   { field: <id_field>, operator: "in", value: { list: [...] } }
+//
+// so an owner never sees another service's field names.
+
+// Rows by ID, for joins: the gateway collects the IDs of one level of the
+// response and asks once per service and level, never once per row.
+message GetRequest {
+  // Entity.name for EntityService.Get, Extension.target_entity for
+  // ExtensionService.Get.
+  string entity = 1;
+
+  // ExtensionService.Get only: Extension.name. Empty for EntityService.Get.
+  string extension = 2;
+
+  repeated string ids = 3;
+
+  // Fields of the row type (Entity.message_type or Extension.output_type)
+  // the response needs. An empty mask means all fields.
+  google.protobuf.FieldMask field_mask = 4;
+}
+
+// One row. Answered as a stream, in any order. An ID without a row is simply
+// not answered: for an entity it means the row does not exist, for an
+// extension that the extension has no data for that target.
+message GetResponse {
+  string id = 1;
+  google.protobuf.Any data = 2;
+}
+
+// Resolves the part of a filter that names an extension's fields into the IDs
+// of the target entity.
+message ResolveIDsRequest {
+  // Extension.name and Extension.target_entity.
+  string extension = 1;
+  string target_entity = 2;
+
+  // Expression over Extension.filter_fields only. It is the complete
+  // sub-expression the gateway cut out of the client's filter, so NOT and OR
+  // inside it are the extension's to evaluate.
+  filtrify.ast.v1.Expr filter = 3;
+
+  // Optional. When set, answer only IDs from this set. The gateway sends it
+  // when the owner's part of the filter is selective enough to run first,
+  // which keeps the answer small.
+  repeated string restrict_to = 4;
+
+  // The most IDs the gateway accepts. If the filter matches more, the service
+  // answers RESOURCE_EXHAUSTED instead of a truncated list: a cut list would
+  // be a wrong answer, and under NOT it would match too much.
+  int32 limit = 5;
+}
+
+// A chunk of matching target IDs. The stream ends when all are sent.
+message ResolveIDsResponse {
+  repeated string ids = 1;
+}

@@ -1,0 +1,85 @@
+syntax = "proto3";
+
+package filtrify.entity.v1;
+
+import "filtrify/entity/v1/lifecycle.proto";
+import "filtrify/entity/v1/mutation.proto";
+import "filtrify/entity/v1/query.proto";
+import "filtrify/entity/v1/schema.proto";
+import "filtrify/paginate/v1/paginate.proto";
+
+// The contract between the GraphQL gateway and the services behind it.
+//
+// A service implements LifecycleService and DescribeService, plus
+// EntityService and MutationService for the entities it owns, plus
+// ExtensionService for the extensions it declares.
+//
+// Call metadata, on every call:
+//
+//   x-tenant          the tenant; every answer is scoped to it
+//   authorization     the caller's credential, as the gateway verified it
+//   x-operation-id    same as operation_id in mutation calls; for tracing
+//   accept-language   language for Violation.message
+//
+// Errors use the gRPC status codes:
+//
+//   INVALID_ARGUMENT     a field, operator or type the description does not
+//                        allow; a gateway bug, not a client error
+//   NOT_FOUND            update or delete of a row that does not exist
+//   RESOURCE_EXHAUSTED   ResolveIDs matched more than limit
+//   FAILED_PRECONDITION  Complete or Revert of a token that cannot be
+//                        completed or reverted any more. Init: a step
+//                        would lose data and allow_destructive is not set
+//   PERMISSION_DENIED    the caller may not do this
+//   ABORTED              a conflict; the gateway may retry with the same
+//                        operation_id. Init: another Init is running
+//   UNAVAILABLE          the tenant needs an Init first (any call but
+//                        LifecycleService)
+
+// Setting up and upgrading the service's storage per tenant.
+service LifecycleService {
+  // Creates or migrates the tenant's storage up to this build's version.
+  // Idempotent; streams the steps as they run.
+  rpc Init(InitRequest) returns (stream InitResponse);
+
+  // Where the tenant's storage stands, without changing anything.
+  rpc Status(StatusRequest) returns (StatusResponse);
+}
+
+service DescribeService {
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+}
+
+// Reading entities this service owns.
+service EntityService {
+  // A page of rows: filter, order, paging, field mask. Answers
+  // google.protobuf.Any of Entity.message_type.
+  rpc Query(filtrify.paginate.v1.QueryRequest) returns (filtrify.paginate.v1.QueryResponse);
+
+  // Rows by ID, for joins.
+  rpc Get(GetRequest) returns (stream GetResponse);
+}
+
+// Writing entities this service owns, and taking changes back.
+service MutationService {
+  rpc Mutate(MutateRequest) returns (MutateResponse);
+
+  // Commits or aborts a change made with PHASE_PREPARE, by Mutate or After.
+  rpc Complete(CompleteRequest) returns (CompleteResponse);
+
+  // Undoes a committed change, by Mutate or After.
+  rpc Revert(RevertRequest) returns (RevertResponse);
+}
+
+// What this service adds to entities of other services.
+service ExtensionService {
+  // Values of Extension.output_type per target ID.
+  rpc Get(GetRequest) returns (stream GetResponse);
+
+  // Target IDs matching a filter over Extension.filter_fields.
+  rpc ResolveIDs(ResolveIDsRequest) returns (stream ResolveIDsResponse);
+
+  // Called after the owner's change, with this extension's input fields.
+  // Its own change is completed or reverted through MutationService.
+  rpc After(AfterRequest) returns (AfterResponse);
+}

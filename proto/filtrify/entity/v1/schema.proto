@@ -1,0 +1,175 @@
+syntax = "proto3";
+
+package filtrify.entity.v1;
+
+import "google/protobuf/descriptor.proto";
+
+// What a service owns and what it adds to entities of other services.
+//
+// The gateway builds one GraphQL schema per tenant from the descriptions of
+// all services. A description may differ per tenant (custom fields), so it is
+// requested with the tenant in the call metadata and cached by revision.
+
+message DescribeRequest {
+  // The revision the gateway already holds. A service that has not changed
+  // answers with not_modified set and nothing else.
+  string known_revision = 1;
+}
+
+message DescribeResponse {
+  // Unique and stable name of the service, e.g. "crm" or "hr".
+  // Used in error paths and in the names of extensions.
+  string service = 1;
+
+  // Fingerprint of everything below, for this tenant. Two tenants with the
+  // same revision share one schema in the gateway.
+  string revision = 2;
+
+  // Set when known_revision is still current. All other fields are empty.
+  bool not_modified = 3;
+
+  // Every message and enum type referenced below, with its dependencies.
+  // A FileDescriptorSet rather than single DescriptorProtos, because a type
+  // that uses an enum, a nested message or an imported type cannot be
+  // decoded from its own DescriptorProto alone.
+  google.protobuf.FileDescriptorSet types = 4;
+
+  repeated Entity entities = 5;
+  repeated Extension extensions = 6;
+}
+
+// An entity this service owns: it stores the rows, answers queries on them
+// and executes their mutations.
+message Entity {
+  // GraphQL type name, e.g. "Contact". Unique across all services.
+  string name = 1;
+
+  // Fully qualified proto message of one row, e.g. "crm.v1.Contact".
+  // Query and Get answer with google.protobuf.Any of this type.
+  string message_type = 2;
+
+  // Field of message_type that holds the ID. IDs are strings on the wire.
+  string id_field = 3;
+
+  // What a filter and an order may use. A field not listed here can be
+  // selected but not filtered or sorted on.
+  repeated FieldCapability fields = 4;
+
+  // Upper bound for Paging.first. 0 means the gateway default.
+  int32 max_page_size = 5;
+
+  MutationSupport create = 6;
+  MutationSupport update = 7;
+  MutationSupport delete = 8;
+}
+
+// How a field may appear in a filtrify expression and in an order.
+message FieldCapability {
+  // Field path in the message, dot separated for nested messages.
+  string field = 1;
+
+  // filtrify operators this field accepts: "=", "!=", "<", "<=", ">", ">=",
+  // "in", "contains". An empty list means the field cannot be filtered on.
+  repeated string operators = 2;
+
+  // Whether OrderField may name this field. Only an entity's own fields can
+  // be sortable; see Extension.filter_fields.
+  bool sortable = 3;
+
+  // Whether the field may be compared against null (IS NULL / IS NOT NULL).
+  bool nullable = 4;
+}
+
+// One mutation of an owned entity.
+message MutationSupport {
+  // False: the mutation does not exist for this entity.
+  bool supported = 1;
+
+  // Fully qualified proto message of the input, e.g.
+  // "crm.v1.CreateContactInput". Delete has no input type.
+  string input_type = 2;
+
+  // How the mutation can be taken back. The gateway refuses to build a
+  // schema in which an extension needs more than the root offers; see
+  // Extension.inputs.
+  Revertibility revertibility = 3;
+}
+
+// How a mutation can be cancelled once it has run.
+enum Revertibility {
+  REVERTIBILITY_UNSPECIFIED = 0;
+
+  // It cannot. The gateway runs it last, after every extension has
+  // accepted, and nothing may veto it afterwards.
+  REVERTIBILITY_NONE = 1;
+
+  // It commits at once; MutationService.Revert undoes it afterwards
+  // (compensation). Others may see the change until the revert.
+  REVERTIBILITY_COMPENSATE = 2;
+
+  // It can be held: with Phase PREPARE the change is made but not visible,
+  // and MutationService.Complete commits or aborts it. Nobody sees a
+  // cancelled change. Implies COMPENSATE for PHASE_IMMEDIATE calls.
+  REVERTIBILITY_PREPARE = 3;
+}
+
+// What this service adds to an entity owned by another service.
+//
+// The fields of an extension appear on the target's GraphQL types as if the
+// target declared them. Two services adding a field of the same name to the
+// same entity is a schema error: the gateway refuses to build that tenant's
+// schema and names both services.
+message Extension {
+  // Unique within the service, e.g. "employee". The gateway calls
+  // the extension by "<service>/<name>".
+  string name = 1;
+
+  // Entity.name of the extended entity, e.g. "Contact".
+  string target_entity = 2;
+
+  // Fields added to the target's output type. Their values come from
+  // ExtensionService.Get, one message of this type per target ID.
+  // Empty when the extension adds no output fields.
+  string output_type = 3;
+
+  // Fields of output_type a filter may use. The gateway hands the part of a
+  // filter that names these fields to ExtensionService.ResolveIDs and
+  // replaces it with "<target id> in [...]".
+  //
+  // sortable must be false: an ID list filters but cannot order a page that
+  // another service paginates.
+  repeated FieldCapability filter_fields = 4;
+
+  // Inputs added to the target's mutations.
+  repeated InputExtension inputs = 5;
+}
+
+// Fields added to one mutation of the target entity.
+message InputExtension {
+  Operation operation = 1;
+
+  // Fully qualified proto message holding only the added fields, e.g.
+  // "hr.v1.ContactEmployeeInput". Its fields appear in the target's
+  // GraphQL input for this operation. Empty for delete: the extension is
+  // told about the delete but adds no input.
+  string input_type = 2;
+
+  // Whether ExtensionService.After may answer with a Veto. An extension that
+  // never vetoes lets the gateway run it after the root has committed.
+  bool can_veto = 3;
+
+  // How the extension's own change can be taken back if a later step of the
+  // same mutation fails.
+  Revertibility revertibility = 4;
+
+  // When true, After is called even if the client sent none of the fields of
+  // input_type (for example to keep derived data in step).
+  bool always_call = 5;
+}
+
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  OPERATION_CREATE = 1;
+  OPERATION_UPDATE = 2;
+  OPERATION_DELETE = 3;
+}
