@@ -1,0 +1,108 @@
+syntax = "proto3";
+
+package filtrify.entity.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Setting up and upgrading a service's storage for one tenant: creating its
+// tables on a new tenant, migrating them after a deploy. The tenant comes from
+// the call metadata, like every other call.
+//
+// Init is idempotent: on a tenant that is already at the service's current
+// version it changes nothing and answers OK. A service must not depend on
+// another service's Init, so the gateway can run them in any order or in
+// parallel. A service's description may change with an Init (new fields), so
+// the gateway calls Describe again afterwards.
+
+message InitRequest {
+  // Report what would be done, change nothing.
+  bool dry_run = 1;
+
+  // Allow steps that lose data: dropping a column or table, narrowing a type.
+  // Without it such a step stops the Init with FAILED_PRECONDITION before
+  // anything is changed, and the step is named in the error.
+  bool allow_destructive = 2;
+
+  // Shared by all services initialised in one run, for logs and tracing.
+  string run_id = 3;
+}
+
+// Progress of an Init, streamed. The last message has done set.
+message InitResponse {
+  // The step that started or finished, e.g. "0007_contact_add_phone".
+  string step = 1;
+
+  StepState state = 2;
+
+  // Human-readable detail, e.g. the number of rows migrated.
+  string message = 3;
+
+  // Set on the last message.
+  bool done = 4;
+
+  // On the last message: the version the tenant is at now.
+  string version = 5;
+
+  // On the last message: true when the description changed, so the gateway
+  // has to call Describe and rebuild the tenant's schema.
+  bool description_changed = 6;
+}
+
+enum StepState {
+  STEP_STATE_UNSPECIFIED = 0;
+  STEP_STATE_STARTED = 1;
+  STEP_STATE_APPLIED = 2;
+
+  // Already applied earlier; nothing done.
+  STEP_STATE_SKIPPED = 3;
+
+  // dry_run: this step would be applied.
+  STEP_STATE_PLANNED = 4;
+
+  // dry_run: this step would lose data and needs allow_destructive.
+  STEP_STATE_DESTRUCTIVE = 5;
+}
+
+message StatusRequest {}
+
+// Where a tenant's storage stands, without changing anything. The gateway
+// asks before it serves a tenant: a tenant that needs an Init is not served
+// by this service until it has run.
+message StatusResponse {
+  InitState state = 1;
+
+  // The version the tenant's storage is at. Empty when not initialised.
+  string version = 2;
+
+  // The version this build of the service expects.
+  string expected_version = 3;
+
+  // Steps an Init would apply, in order.
+  repeated string pending_steps = 4;
+
+  // When the last Init finished, successfully or not.
+  google.protobuf.Timestamp last_init = 5;
+}
+
+enum InitState {
+  INIT_STATE_UNSPECIFIED = 0;
+
+  // Nothing exists for this tenant yet.
+  INIT_STATE_NOT_INITIALISED = 1;
+
+  // At the expected version; ready to serve.
+  INIT_STATE_CURRENT = 2;
+
+  // Behind the expected version; Init has steps to apply.
+  INIT_STATE_OUTDATED = 3;
+
+  // An Init is running right now. A second Init answers ABORTED.
+  INIT_STATE_RUNNING = 4;
+
+  // The last Init failed part way. Init resumes at the failed step.
+  INIT_STATE_FAILED = 5;
+
+  // Ahead of this build: the storage was migrated by a newer version of the
+  // service (a rollback). The service decides whether it can still serve.
+  INIT_STATE_NEWER = 6;
+}

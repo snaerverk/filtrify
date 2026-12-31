@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package filtrify.entity.v1;
 
+import "filtrify/entity/v1/lifecycle.proto";
 import "filtrify/entity/v1/mutation.proto";
 import "filtrify/entity/v1/query.proto";
 import "filtrify/entity/v1/schema.proto";
@@ -9,9 +10,9 @@ import "filtrify/paginate/v1/paginate.proto";
 
 // The contract between the GraphQL gateway and the services behind it.
 //
-// A service implements DescribeService, plus EntityService and
-// MutationService for the entities it owns, plus ExtensionService for the
-// extensions it declares. Most services implement all four.
+// A service implements LifecycleService and DescribeService, plus
+// EntityService and MutationService for the entities it owns, plus
+// ExtensionService for the extensions it declares.
 //
 // Call metadata, on every call:
 //
@@ -27,10 +28,23 @@ import "filtrify/paginate/v1/paginate.proto";
 //   NOT_FOUND            update or delete of a row that does not exist
 //   RESOURCE_EXHAUSTED   ResolveIDs matched more than limit
 //   FAILED_PRECONDITION  Complete or Revert of a token that cannot be
-//                        completed or reverted any more
+//                        completed or reverted any more. Init: a step
+//                        would lose data and allow_destructive is not set
 //   PERMISSION_DENIED    the caller may not do this
 //   ABORTED              a conflict; the gateway may retry with the same
-//                        operation_id
+//                        operation_id. Init: another Init is running
+//   UNAVAILABLE          the tenant needs an Init first (any call but
+//                        LifecycleService)
+
+// Setting up and upgrading the service's storage per tenant.
+service LifecycleService {
+  // Creates or migrates the tenant's storage up to this build's version.
+  // Idempotent; streams the steps as they run.
+  rpc Init(InitRequest) returns (stream InitResponse);
+
+  // Where the tenant's storage stands, without changing anything.
+  rpc Status(StatusRequest) returns (StatusResponse);
+}
 
 service DescribeService {
   rpc Describe(DescribeRequest) returns (DescribeResponse);

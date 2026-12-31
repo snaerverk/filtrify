@@ -12,10 +12,11 @@ mutation of that entity.
 
 | File | Content |
 |---|---|
+| `lifecycle.proto` | `Init` and `Status`: set up and upgrade a service's storage per tenant |
 | `schema.proto` | `Describe`: entities, field capabilities, extensions, revertibility |
 | `query.proto` | `Get` by IDs, `ResolveIDs` for extension filters |
 | `mutation.proto` | `Mutate`, `After`, `Complete`, `Revert` |
-| `service.proto` | the four services, call metadata, error codes |
+| `service.proto` | the five services, call metadata, error codes |
 
 Reading reuses `filtrify.paginate.v1.QueryRequest` and `filtrify.ast.v1.Expr`
 unchanged. The example types are in `proto/test/contract/v1/example.proto`.
@@ -118,6 +119,38 @@ How a filtrify field and operator become a GraphQL input field
 (`emailContains`, `departmentIn`) is the gateway's naming rule, not part of
 the contract. The same goes for relations such as `Contact.organisation`,
 which the gateway resolves with `Get` on `organisation_id`.
+
+## Setting up and upgrading a tenant
+
+Every service owns its storage, so every service creates and migrates it
+itself, through `LifecycleService`:
+
+```text
+new tenant      gateway -> Init on every service (in parallel)  -> Describe -> build schema
+after a deploy  gateway -> Status on every service
+                  CURRENT          serve
+                  OUTDATED/FAILED  Init, then Describe if description_changed
+                  NOT_INITIALISED  Init
+                  RUNNING          wait; do not serve the tenant from this service yet
+                  NEWER            the service decides (rollback); the gateway logs it
+```
+
+```text
+crm.Init  { run_id: "r-9" }  ->  { step: "0007_contact_add_phone", state: STARTED }
+                                 { step: "0007_contact_add_phone", state: APPLIED, message: "12 403 rows" }
+                                 { done: true, version: "7", description_changed: true }
+```
+
+- **Idempotent.** An Init on a current tenant changes nothing. A failed
+  Init resumes at the step that failed.
+- **One at a time per tenant.** A second Init while one runs answers
+  `ABORTED`.
+- **Independent.** A service's Init must not need another service. `hr`
+  stores `contact_id` without a foreign key into `crm`'s tables.
+- **Nothing destructive by default.** A step that drops or narrows needs
+  `allow_destructive`; `dry_run` lists such steps as `STEP_STATE_DESTRUCTIVE`.
+- **Not served before it is ready.** Until a tenant's Init has run, every
+  other call of that service for the tenant answers `UNAVAILABLE`.
 
 ## A query
 
