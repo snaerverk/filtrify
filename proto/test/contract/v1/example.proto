@@ -2,36 +2,96 @@ syntax = "proto3";
 
 package test.contract.v1;
 
-// The example of the contract's README: service "eyevip" owns Guest, service
-// "crm" adds a customer number to it.
+// The example of the contract's README.
+//
+// Service "crm" owns Organisation and Contact. Service "hr" owns Employee and
+// adds to the entities of "crm":
+//   - to Contact: the employee number of the contact, as output, filter and
+//     input of create and update; a duplicate number is vetoed
+//   - to Organisation: the number of employees, as output and filter
 
-// --- owned by "eyevip" ---------------------------------------------------
+// --- owned by "crm" ------------------------------------------------------
 
-message Guest {
+message Organisation {
   string id = 1;
+  string name = 2;
+  string country = 3;
+}
+
+message CreateOrganisationInput {
+  string name = 1;
+  string country = 2;
+}
+
+message UpdateOrganisationInput {
+  string name = 1;
+  string country = 2;
+}
+
+message Contact {
+  string id = 1;
+  string organisation_id = 2;
+  string email = 3;
+  string first_name = 4;
+  string last_name = 5;
+}
+
+message CreateContactInput {
+  string organisation_id = 1;
   string email = 2;
-  string last_name = 3;
+  string first_name = 3;
+  string last_name = 4;
 }
 
-message CreateGuestInput {
-  string email = 1;
-  string last_name = 2;
+message UpdateContactInput {
+  string organisation_id = 1;
+  string email = 2;
+  string first_name = 3;
+  string last_name = 4;
 }
 
-message UpdateGuestInput {
-  string email = 1;
-  string last_name = 2;
+// --- owned by "hr" -------------------------------------------------------
+
+message Employee {
+  string id = 1;
+  string contact_id = 2;
+  string organisation_id = 3;
+  string employee_number = 4;
+  string department = 5;
 }
 
-// --- added by "crm" to Guest ---------------------------------------------
+message CreateEmployeeInput {
+  string contact_id = 1;
+  string employee_number = 2;
+  string department = 3;
+}
 
-// Extension.output_type: appears on GraphQL type Guest as customerNumber.
-message GuestCrm {
-  string customer_number = 1;
+message UpdateEmployeeInput {
+  string employee_number = 1;
+  string department = 2;
+}
+
+// --- added by "hr" to Contact (extension "employee") ---------------------
+
+// Extension.output_type: appears on GraphQL type Contact as employeeNumber
+// and department.
+message ContactEmployee {
+  string employee_number = 1;
+  string department = 2;
 }
 
 // InputExtension.input_type for create and update: appears in
-// CreateGuestInput and UpdateGuestInput as customerNumber.
-message GuestCrmInput {
-  string customer_number = 1;
+// CreateContactInput and UpdateContactInput as employeeNumber and department.
+// Setting it makes the contact an employee.
+message ContactEmployeeInput {
+  string employee_number = 1;
+  string department = 2;
+}
+
+// --- added by "hr" to Organisation (extension "headcount") ---------------
+
+// Extension.output_type: appears on GraphQL type Organisation as
+// employeeCount.
+message OrganisationHeadcount {
+  int64 employee_count = 1;
 }

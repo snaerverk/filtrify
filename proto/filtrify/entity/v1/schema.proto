@@ -17,7 +17,7 @@ message DescribeRequest {
 }
 
 message DescribeResponse {
-  // Unique and stable name of the service, e.g. "eyevip" or "crm".
+  // Unique and stable name of the service, e.g. "crm" or "hr".
   // Used in error paths and in the names of extensions.
   string service = 1;
 
@@ -41,10 +41,10 @@ message DescribeResponse {
 // An entity this service owns: it stores the rows, answers queries on them
 // and executes their mutations.
 message Entity {
-  // GraphQL type name, e.g. "Guest". Unique across all services.
+  // GraphQL type name, e.g. "Contact". Unique across all services.
   string name = 1;
 
-  // Fully qualified proto message of one row, e.g. "eyevip.v1.Guest".
+  // Fully qualified proto message of one row, e.g. "crm.v1.Contact".
   // Query and Get answer with google.protobuf.Any of this type.
   string message_type = 2;
 
@@ -86,7 +86,7 @@ message MutationSupport {
   bool supported = 1;
 
   // Fully qualified proto message of the input, e.g.
-  // "eyevip.v1.CreateGuestInput". Delete has no input type.
+  // "crm.v1.CreateContactInput". Delete has no input type.
   string input_type = 2;
 
   // How the mutation can be taken back. The gateway refuses to build a
@@ -120,11 +120,11 @@ enum Revertibility {
 // same entity is a schema error: the gateway refuses to build that tenant's
 // schema and names both services.
 message Extension {
-  // Unique within the service, e.g. "customer-number". The gateway calls
+  // Unique within the service, e.g. "employee". The gateway calls
   // the extension by "<service>/<name>".
   string name = 1;
 
-  // Entity.name of the extended entity, e.g. "Guest".
+  // Entity.name of the extended entity, e.g. "Contact".
   string target_entity = 2;
 
   // Fields added to the target's output type. Their values come from
@@ -149,7 +149,7 @@ message InputExtension {
   Operation operation = 1;
 
   // Fully qualified proto message holding only the added fields, e.g.
-  // "crm.v1.GuestCustomerNumberInput". Its fields appear in the target's
+  // "hr.v1.ContactEmployeeInput". Its fields appear in the target's
   // GraphQL input for this operation. Empty for delete: the extension is
   // told about the delete but adds no input.
   string input_type = 2;

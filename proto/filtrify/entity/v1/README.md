@@ -22,83 +22,147 @@ unchanged. The example types are in `proto/test/contract/v1/example.proto`.
 
 ## The example
 
-Service `eyevip` owns `Guest`. Service `crm` adds a customer number to it:
-as an output field, as a filter field and as an input field of create and
-update.
+Service `crm` owns `Organisation` and `Contact`. Service `hr` owns `Employee`
+and adds to the entities of `crm`:
+
+- extension `employee` on `Contact`: employee number and department, as
+  output fields, as filter fields and as input of create and update. Setting
+  them makes the contact an employee; a duplicate employee number is vetoed.
+- extension `headcount` on `Organisation`: the number of employees, as an
+  output field and a filter field.
 
 ```text
-eyevip  Describe ->
-  entities: [{ name: "Guest", message_type: "test.contract.v1.Guest", id_field: "id",
-               fields: [{ field: "email", operators: ["=", "in", "contains"] },
-                        { field: "last_name", operators: ["=", "contains"], sortable: true }],
-               create: { supported: true, input_type: "test.contract.v1.CreateGuestInput",
-                         revertibility: REVERTIBILITY_PREPARE },
-               update: { ... }, delete: { ... } }]
+crm  Describe ->
+  entities: [
+    { name: "Organisation", message_type: "test.contract.v1.Organisation", id_field: "id",
+      fields: [{ field: "name", operators: ["=", "contains"], sortable: true },
+               { field: "country", operators: ["=", "in"] }],
+      create: { supported: true, input_type: "test.contract.v1.CreateOrganisationInput",
+                revertibility: REVERTIBILITY_PREPARE },
+      update: { ... }, delete: { ... } },
+    { name: "Contact", message_type: "test.contract.v1.Contact", id_field: "id",
+      fields: [{ field: "organisation_id", operators: ["=", "in"] },
+               { field: "email", operators: ["=", "in", "contains"] },
+               { field: "last_name", operators: ["=", "contains"], sortable: true }],
+      create: { supported: true, input_type: "test.contract.v1.CreateContactInput",
+                revertibility: REVERTIBILITY_PREPARE },
+      update: { ... }, delete: { ... } }]
 
-crm     Describe ->
-  extensions: [{ name: "customer-number", target_entity: "Guest",
-                 output_type: "test.contract.v1.GuestCrm",
-                 filter_fields: [{ field: "customer_number", operators: ["=", "in"] }],
-                 inputs: [{ operation: OPERATION_CREATE, input_type: "test.contract.v1.GuestCrmInput",
-                            can_veto: true, revertibility: REVERTIBILITY_COMPENSATE },
-                          { operation: OPERATION_UPDATE, ... },
-                          { operation: OPERATION_DELETE, revertibility: REVERTIBILITY_COMPENSATE }] }]
+hr   Describe ->
+  entities: [
+    { name: "Employee", message_type: "test.contract.v1.Employee", ... }]
+  extensions: [
+    { name: "employee", target_entity: "Contact",
+      output_type: "test.contract.v1.ContactEmployee",
+      filter_fields: [{ field: "employee_number", operators: ["=", "in"] },
+                      { field: "department", operators: ["=", "in"] }],
+      inputs: [{ operation: OPERATION_CREATE, input_type: "test.contract.v1.ContactEmployeeInput",
+                 can_veto: true, revertibility: REVERTIBILITY_COMPENSATE },
+               { operation: OPERATION_UPDATE, input_type: "test.contract.v1.ContactEmployeeInput",
+                 can_veto: true, revertibility: REVERTIBILITY_COMPENSATE },
+               { operation: OPERATION_DELETE, revertibility: REVERTIBILITY_COMPENSATE }] },
+    { name: "headcount", target_entity: "Organisation",
+      output_type: "test.contract.v1.OrganisationHeadcount",
+      filter_fields: [{ field: "employee_count", operators: ["=", ">", ">=", "<", "<="] }] }]
 ```
 
-The GraphQL schema the gateway builds from it:
+The GraphQL schema the gateway builds from it (excerpt):
 
 ```graphql
-type Guest {
+type Organisation {
   id: ID!
-  email: String
-  lastName: String
-  customerNumber: String        # crm
+  name: String
+  country: String
+  employeeCount: Int            # hr/headcount
+  contacts: [Contact!]!
 }
 
-input GuestWhereInput {
+type Contact {
+  id: ID!
+  organisation: Organisation
+  email: String
+  firstName: String
+  lastName: String
+  employeeNumber: String        # hr/employee
+  department: String            # hr/employee
+}
+
+input ContactWhereInput {
+  organisationIdEq: ID
+  organisationIdIn: [ID]
   emailEq: String
   emailIn: [String]
   emailContains: String
   lastNameEq: String
   lastNameContains: String
-  customerNumberEq: String      # crm
-  customerNumberIn: [String]    # crm
-  and: [GuestWhereInput!]
-  or: [GuestWhereInput!]
-  not: GuestWhereInput
+  employeeNumberEq: String      # hr/employee
+  employeeNumberIn: [String]    # hr/employee
+  departmentEq: String          # hr/employee
+  departmentIn: [String]        # hr/employee
+  and: [ContactWhereInput!]
+  or: [ContactWhereInput!]
+  not: ContactWhereInput
 }
 
-input CreateGuestInput {
+input CreateContactInput {
+  organisationId: ID
   email: String
+  firstName: String
   lastName: String
-  customerNumber: String        # crm
+  employeeNumber: String        # hr/employee
+  department: String            # hr/employee
 }
 ```
 
-How a filtrify field and operator become a GraphQL input field (`emailIn`,
-`customerNumberEq`) is the gateway's naming rule, not part of the contract.
+How a filtrify field and operator become a GraphQL input field
+(`emailContains`, `departmentIn`) is the gateway's naming rule, not part of
+the contract. The same goes for relations such as `Contact.organisation`,
+which the gateway resolves with `Get` on `organisation_id`.
 
 ## A query
 
+All contacts of Swiss organisations with more than 50 employees who work in
+sales, or whose email is at acme.ch:
+
 ```graphql
-guests(filter: { emailIn: ["a@x.ch"], customerNumberIn: ["C1", "C2"] },
-       orderBy: [{ field: LAST_NAME }], first: 20) {
-  edges { node { email customerNumber } }
+contacts(
+  filter: {
+    organisation: { countryEq: "CH", employeeCountGt: 50 }
+    or: [{ departmentEq: "Sales" }, { emailContains: "@acme.ch" }]
+  }
+  orderBy: [{ field: LAST_NAME }]
+  first: 20
+) {
+  edges { node { lastName employeeNumber organisation { name employeeCount } } }
 }
 ```
 
 ```text
-1. crm.ResolveIDs    { extension: "customer-number", target_entity: "Guest",
-                       filter: customer_number in ["C1","C2"], limit: 10000 }
-                     -> ids ["g7", "g9"]
-2. eyevip.Query      { entity: "Guest", fieldmask: [id, email],
-                       search: email in ["a@x.ch"] and id in ["g7","g9"],
+1. hr.ResolveIDs     { extension: "headcount", target_entity: "Organisation",
+                       filter: employee_count > 50, limit: 10000 }
+                     -> ids ["o3", "o8", "o21"]
+2. crm.Query         { entity: "Organisation", fieldmask: [id],
+                       search: country = "CH" and id in ["o3","o8","o21"] }
+                     -> ids ["o3", "o21"]
+3. hr.ResolveIDs     { extension: "employee", target_entity: "Contact",
+                       filter: department = "Sales", limit: 10000 }
+                     -> ids ["c4", "c17", "c40"]
+4. crm.Query         { entity: "Contact", fieldmask: [id, organisation_id, last_name],
+                       search: organisation_id in ["o3","o21"]
+                               and (id in ["c4","c17","c40"] or email contains "@acme.ch"),
                        order: [last_name ASC], paging: { first: 20 } }
-                     -> page of Guest
-3. crm.Get           { entity: "Guest", extension: "customer-number",
-                       ids: <ids of the page>, field_mask: [customer_number] }
-                     -> GuestCrm per ID
+                     -> page of Contact
+5. hr.Get            { entity: "Contact", extension: "employee",
+                       ids: <contact ids of the page>, field_mask: [employee_number] }
+   crm.Get           { entity: "Organisation", ids: <organisation ids of the page>,
+                       field_mask: [name] }
+                     -> in parallel
+6. hr.Get            { entity: "Organisation", extension: "headcount",
+                       ids: <organisation ids>, field_mask: [employee_count] }
 ```
+
+Steps 1 and 3 do not depend on each other and run in parallel; so do the
+calls of step 5 and 6.
 
 Rules the gateway follows:
 
@@ -106,45 +170,60 @@ Rules the gateway follows:
   fields of one service, and sends each to `ResolveIDs`. Inside such a part,
   `and`, `or` and `not` are the extension's to evaluate.
 - `or` and `not` across services work, because each part becomes
-  `id in [...]`: `email = x or customerNumber = y` becomes
-  `email = x or id in [<crm ids>]`.
+  `id in [...]`: `department = "Sales" or email contains "@acme.ch"` becomes
+  `id in [<hr ids>] or email contains "@acme.ch"`.
+- A filter on a relation (`organisation: {...}`) is resolved to the IDs of
+  the related entity first and becomes `organisation_id in [...]`.
 - If the owner's part is selective, the gateway may query the owner first
   and send its IDs as `restrict_to`.
 - Sorting by an extension field is not possible. An ID list filters, but it
   cannot order a page that another service paginates. `filter_fields` are
-  never `sortable`.
+  never `sortable`, so there is no `orderBy: EMPLOYEE_COUNT`.
 - Output fields of all extensions are fetched with one `Get` per service and
   response level.
 
 ## A mutation
 
+Create a contact who is also an employee:
+
 ```graphql
-createGuest(input: { email: "a@x.ch", lastName: "Muster", customerNumber: "C1" })
+createContact(input: {
+  organisationId: "o3", email: "anna@acme.ch", firstName: "Anna", lastName: "Muster",
+  employeeNumber: "E-104", department: "Sales"
+})
 ```
 
 The gateway splits the input by owner and runs the steps in this order:
 
 ```text
-1. eyevip.Mutate     { entity: "Guest", operation: CREATE,
-                       input: CreateGuestInput{ email, last_name },
+1. crm.Mutate        { entity: "Contact", operation: CREATE,
+                       input: CreateContactInput{ organisation_id, email, first_name, last_name },
                        phase: PHASE_PREPARE, operation_id: "op-1" }
-                     -> id "g12", token "t-root"            (held, invisible)
-2. crm.After         { extension: "customer-number", target_entity: "Guest",
-                       operation: CREATE, target_id: "g12",
-                       input: GuestCrmInput{ customer_number: "C1" },
-                       target: Guest{...}, phase: PHASE_IMMEDIATE, operation_id: "op-1" }
-                     -> Accepted{ token: "t-crm" }   or   Veto{ violations }
-3a. accepted:        eyevip.Complete { token: "t-root", outcome: COMMIT }
-3b. veto or error:   eyevip.Complete { token: "t-root", outcome: ABORT }
-                     crm.Revert      { token: ... } for every After that already accepted
+                     -> id "c52", token "t-crm"              (held, invisible)
+2. hr.After          { extension: "employee", target_entity: "Contact",
+                       operation: CREATE, target_id: "c52",
+                       input: ContactEmployeeInput{ employee_number: "E-104", department: "Sales" },
+                       target: Contact{...}, phase: PHASE_IMMEDIATE, operation_id: "op-1" }
+                     -> Accepted{ token: "t-hr" }            (Employee created)
+                     or Veto{ violations: [{ field: "employee_number", code: "DUPLICATE",
+                                             message: "E-104 is already assigned" }] }
+3a. accepted:        crm.Complete { token: "t-crm", outcome: COMMIT }
+3b. veto or error:   crm.Complete { token: "t-crm", outcome: ABORT }
+                     hr.Revert    { token: ... } for every After that already accepted
 ```
+
+With a veto the client gets a field error on `input.employeeNumber` with the
+code `DUPLICATE`, and neither the contact nor the employee exists.
+
+`deleteContact(id: "c52")` runs the same way: `crm.Mutate(DELETE)` held,
+then `hr.After(DELETE)`, which removes the employee, then `Complete`.
 
 ### Ordering rules
 
 1. **The root goes first.** Extensions need its ID (create) and its row.
 2. **The root is held when it can be.** If the root offers
    `REVERTIBILITY_PREPARE`, it runs with `PHASE_PREPARE`. A cancel is then an
-   abort, and nobody ever saw the guest. That is the case for root owners in
+   abort, and nobody ever saw the contact. That is the case for root owners in
    the gateway's own process, where the hold is simply the open database
    transaction (`@transactional` in grape).
 3. **Extensions that can veto run before those that cannot.** An extension
@@ -191,7 +270,7 @@ The schema check at `Describe` time, per tenant:
 
 - Should `Describe` stream changes (`WatchDescribe`) instead of the gateway
   polling with `known_revision`?
-- Batch mutations (`addGuests([...])`): one `Mutate` per row with the same
+- Batch mutations (`addContacts([...])`): one `Mutate` per row with the same
   `operation_id`, or a repeated input?
 - A `Validate` call before the root runs, for extensions whose checks need no
   root ID. It would let the gateway refuse bad input without holding anything.
